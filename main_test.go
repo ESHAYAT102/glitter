@@ -136,7 +136,13 @@ func TestResumeDoesNotStartShell(t *testing.T) {
 
 func TestStalledClientDoesNotBlockResume(t *testing.T) {
 	t.Setenv("SHELL", "/bin/sh")
-	server := httptest.NewServer(http.HandlerFunc(terminal))
+	server := httptest.NewUnstartedServer(http.HandlerFunc(terminal))
+	server.Config.ConnState = func(conn net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			_ = conn.(*net.TCPConn).SetWriteBuffer(4096)
+		}
+	}
+	server.Start()
 	defer server.Close()
 
 	dialer := websocket.Dialer{NetDial: func(network, addr string) (net.Conn, error) {
@@ -155,7 +161,7 @@ func TestStalledClientDoesNotBlockResume(t *testing.T) {
 	if err := stalled.WriteJSON(message{Type: "input", Data: "yes\r"}); err != nil {
 		t.Fatal(err)
 	}
-	// Let the unread output fill the socket buffers.
+	// Let the unread output fill the small socket buffers.
 	time.Sleep(3 * time.Second)
 
 	conn := dialShell(t, server, "id=stalled-test&resume=1")
