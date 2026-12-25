@@ -4,6 +4,7 @@ import { ImageAddon } from "/vendor/addon-image.mjs";
 import { parseTheme } from "/theme.mjs";
 import { keySequence, modifiedInput } from "/keys.mjs";
 import { shouldDismissDrawer } from "/gesture.mjs";
+import { connectShell } from "/connection.mjs";
 
 const THEME_STORAGE_KEY = "glitter-theme";
 const FONT_STORAGE_KEY = "glitter-font";
@@ -29,6 +30,7 @@ const terminalOptions = {
 const tabs = document.querySelector("#tabs");
 const terminals = document.querySelector("#terminals");
 const status = document.querySelector("#status");
+const reconnect = document.querySelector("#reconnect");
 const toast = document.querySelector("#toast");
 const drawer = document.querySelector("#session-drawer");
 const openSessions = document.querySelector("#open-sessions");
@@ -135,7 +137,10 @@ function setStatus(text, state = "") {
 
 function setSessionStatus(session, text, state = "") {
   session.status = { text, state };
-  if (session === active) setStatus(text, state);
+  if (session === active) {
+    setStatus(text, state);
+    reconnect.hidden = state !== "disconnected";
+  }
 }
 
 function notify(text) {
@@ -218,31 +223,14 @@ function resize(session = active) {
   send(session, { type: "resize", cols: session.terminal.cols, rows: session.terminal.rows });
 }
 
-function connect(session, restart = false) {
-  session.socket?.close();
-  session.terminal.reset();
-  setSessionStatus(session, "Connecting");
-  const query = new URLSearchParams({ id: session.key });
-  if (restart) query.set("restart", "1");
-  const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws?${query}`);
-  session.socket = socket;
-  socket.binaryType = "arraybuffer";
-  socket.addEventListener("open", () => {
-    if (session.socket !== socket) return;
-    setSessionStatus(session, "Connected", "connected");
-    resize(session);
-    if (session === active && !drawer.open) session.terminal.focus();
-  });
-  socket.addEventListener("message", event => {
-    session.terminal.write(event.data instanceof ArrayBuffer ? new Uint8Array(event.data) : event.data);
-  });
-  socket.addEventListener("close", () => {
-    if (session.socket !== socket || session.disposed) return;
-    setSessionStatus(session, "Disconnected", "disconnected");
-    session.terminal.write("\r\n\x1b[31mSession ended. Use restart to open a new shell.\x1b[0m\r\n");
-  });
-  socket.addEventListener("error", () => {
-    if (session.socket === socket) setSessionStatus(session, "Connection error", "disconnected");
+function connect(session, options = {}) {
+  connectShell(session, location.origin, {
+    ...options,
+    status: (text, state) => setSessionStatus(session, text, state),
+    opened: () => {
+      resize(session);
+      if (session === active && !drawer.open) session.terminal.focus();
+    },
   });
 }
 
@@ -256,7 +244,7 @@ function activate(session, focus = true) {
     item.trigger.setAttribute("aria-selected", selected);
     item.trigger.tabIndex = selected ? 0 : -1;
   }
-  setStatus(session.status.text, session.status.state);
+  setSessionStatus(session, session.status.text, session.status.state);
   saveSessions();
   requestAnimationFrame(() => {
     resize(session);
@@ -621,9 +609,10 @@ drawer.addEventListener("cancel", event => {
 });
 document.querySelector("#add-tab").addEventListener("click", () => createSession());
 document.querySelector("#new-session").addEventListener("click", () => closeDrawer(() => createSession()));
+reconnect.addEventListener("click", () => connect(active, { resume: true }));
 document.querySelector("#restart").addEventListener("click", () => {
-  connect(active, true);
-  notify("Shell restarted");
+  if (active.status.state === "ended") connect(active);
+  else if (window.confirm(`Restart ${active.name}? This ends its current shell.`)) connect(active, { restart: true });
 });
 extraKeys.addEventListener("pointerdown", event => event.preventDefault());
 extraKeys.addEventListener("click", event => {

@@ -87,6 +87,12 @@ var upgrader = websocket.Upgrader{CheckOrigin: func(r *http.Request) bool {
 
 const historyLimit = 1 << 20
 
+// closeShellEnded tells the browser that there is no shell left to resume.
+const closeShellEnded = 4000
+
+// writeTimeout keeps a stalled browser from blocking the shell and later connections.
+var writeTimeout = 10 * time.Second
+
 type shellSession struct {
 	id      string
 	ptmx    *os.File
@@ -95,6 +101,7 @@ type shellSession struct {
 	history []byte
 	log     *log.Logger
 	started time.Time
+	ended   bool
 	mu      sync.Mutex
 	once    sync.Once
 }
@@ -149,6 +156,12 @@ func (store *sessionStore) get(id string, restart bool, client string) (*shellSe
 	return session, nil
 }
 
+func (store *sessionStore) find(id string) *shellSession {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	return store.sessions[id]
+}
+
 func (store *sessionStore) close(id string, session *shellSession) {
 	store.mu.Lock()
 	if store.sessions[id] == session {
@@ -192,6 +205,13 @@ func terminalEnv() []string {
 	return append(env, "TERM=xterm-256color", "COLORTERM=truecolor", "TERMINAL=glitter", "TERM_PROGRAM=Glitter", "TERM_PROGRAM_VERSION=1")
 }
 
+// closeEnded sends the close frame and leaves the connection's reader to finish,
+// because closing the socket straight away can discard the frame.
+func closeEnded(conn *websocket.Conn) {
+	_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(closeShellEnded, "shell ended"), time.Now().Add(writeTimeout))
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+}
+
 func (session *shellSession) attach(conn *websocket.Conn) {
 	session.mu.Lock()
 	if session.conn != nil {
@@ -199,7 +219,11 @@ func (session *shellSession) attach(conn *websocket.Conn) {
 	}
 	session.conn = conn
 	if len(session.history) > 0 {
+		_ = conn.SetWriteDeadline(time.Now().Add(6 * writeTimeout))
 		_ = conn.WriteMessage(websocket.BinaryMessage, session.history)
+	}
+	if session.ended {
+		closeEnded(conn)
 	}
 	session.mu.Unlock()
 }
@@ -223,6 +247,7 @@ func (session *shellSession) readOutput(store *sessionStore) {
 				session.history = append([]byte(nil), session.history[len(session.history)-historyLimit:]...)
 			}
 			if session.conn != nil {
+				_ = session.conn.SetWriteDeadline(time.Now().Add(writeTimeout))
 				if writeErr := session.conn.WriteMessage(websocket.BinaryMessage, buffer[:n]); writeErr != nil {
 					_ = session.conn.Close()
 					session.conn = nil
@@ -232,6 +257,9 @@ func (session *shellSession) readOutput(store *sessionStore) {
 		}
 		if err != nil {
 			session.log.Debug("Shell output ended", "error", err)
+			session.mu.Lock()
+			session.ended = true
+			session.mu.Unlock()
 			store.close(session.id, session)
 			return
 		}
@@ -242,7 +270,11 @@ func (session *shellSession) stop() {
 	session.once.Do(func() {
 		session.mu.Lock()
 		if session.conn != nil {
-			_ = session.conn.Close()
+			if session.ended {
+				closeEnded(session.conn)
+			} else {
+				_ = session.conn.Close()
+			}
 			session.conn = nil
 		}
 		_ = session.ptmx.Close()
@@ -266,7 +298,19 @@ func terminal(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 	conn.SetReadLimit(64 << 10)
-	session, err := shells.get(id, r.URL.Query().Get("restart") == "1", r.RemoteAddr)
+	var session *shellSession
+	if r.URL.Query().Get("resume") == "1" {
+		if session = shells.find(id); session == nil {
+			closeEnded(conn)
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}
+	} else {
+		session, err = shells.get(id, r.URL.Query().Get("restart") == "1", r.RemoteAddr)
+	}
 	if err != nil {
 		appLog.Error("Could not start shell", "error", err)
 		_ = conn.WriteMessage(websocket.TextMessage, []byte("Unable to start shell: "+err.Error()))

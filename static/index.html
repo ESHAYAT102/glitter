@@ -26,9 +26,11 @@
         </div>
       </div>
       <div class="actions">
-        <button class="control" id="restart" type="button" aria-label="Restart shell">
-          <!-- RefreshIcon by Hugeicons. -->
+        <button class="control" id="reconnect" type="button" title="Reconnect to shell" aria-label="Reconnect to shell" hidden>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 2v3.13c0 .3-.36.43-.55.2A9.97 9.97 0 0 0 12 2 10 10 0 1 0 22 12"/></svg>
+        </button>
+        <button class="control" id="restart" type="button" title="Restart shell" aria-label="Restart shell">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6m-3 0v8m7-5a9 9 0 1 1-14 0"/></svg>
         </button>
         <button class="control add-session" id="add-tab" type="button" aria-label="New terminal session">
           <!-- Add01Icon by Hugeicons. -->
