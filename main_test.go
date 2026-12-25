@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,11 @@ import (
 
 	"github.com/gorilla/websocket"
 )
+
+func TestMain(m *testing.M) {
+	writeTimeout = 500 * time.Millisecond
+	os.Exit(m.Run())
+}
 
 func TestOmarchyTheme(t *testing.T) {
 	stateHome := t.TempDir()
@@ -82,4 +88,80 @@ func TestTerminalRunsShell(t *testing.T) {
 			return
 		}
 	}
+}
+
+func dialShell(t *testing.T, server *httptest.Server, query string) *websocket.Conn {
+	t.Helper()
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "?" + query
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"Origin": {server.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	return conn
+}
+
+func expectShellEnded(t *testing.T, conn *websocket.Conn) {
+	t.Helper()
+	for {
+		if _, _, err := conn.ReadMessage(); err != nil {
+			if !websocket.IsCloseError(err, closeShellEnded) {
+				t.Fatalf("expected shell ended close, got %v", err)
+			}
+			return
+		}
+	}
+}
+
+func TestResumeDoesNotStartShell(t *testing.T) {
+	t.Setenv("SHELL", "/bin/sh")
+	server := httptest.NewServer(http.HandlerFunc(terminal))
+	defer server.Close()
+
+	unknown := dialShell(t, server, "id=resume-test&resume=1")
+	defer unknown.Close()
+	expectShellEnded(t, unknown)
+
+	conn := dialShell(t, server, "id=resume-test")
+	defer conn.Close()
+	if err := conn.WriteJSON(message{Type: "input", Data: "exit\r"}); err != nil {
+		t.Fatal(err)
+	}
+	expectShellEnded(t, conn)
+
+	finished := dialShell(t, server, "id=resume-test&resume=1")
+	defer finished.Close()
+	expectShellEnded(t, finished)
+}
+
+func TestStalledClientDoesNotBlockResume(t *testing.T) {
+	t.Setenv("SHELL", "/bin/sh")
+	server := httptest.NewServer(http.HandlerFunc(terminal))
+	defer server.Close()
+
+	dialer := websocket.Dialer{NetDial: func(network, addr string) (net.Conn, error) {
+		conn, err := net.Dial(network, addr)
+		if err == nil {
+			err = conn.(*net.TCPConn).SetReadBuffer(4096)
+		}
+		return conn, err
+	}}
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "?id=stalled-test"
+	stalled, _, err := dialer.Dial(wsURL, http.Header{"Origin": {server.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stalled.Close()
+	if err := stalled.WriteJSON(message{Type: "input", Data: "yes\r"}); err != nil {
+		t.Fatal(err)
+	}
+	// Let the unread output fill the socket buffers.
+	time.Sleep(3 * time.Second)
+
+	conn := dialShell(t, server, "id=stalled-test&resume=1")
+	defer conn.Close()
+	if _, _, err := conn.ReadMessage(); err != nil {
+		t.Fatalf("stalled client blocked the shell: %v", err)
+	}
+	_ = conn.WriteJSON(message{Type: "close"})
 }

@@ -223,9 +223,9 @@ function resize(session = active) {
   send(session, { type: "resize", cols: session.terminal.cols, rows: session.terminal.rows });
 }
 
-function connect(session, restart = false) {
+function connect(session, options = {}) {
   connectShell(session, location.origin, {
-    restart,
+    ...options,
     status: (text, state) => setSessionStatus(session, text, state),
     opened: () => {
       resize(session);
@@ -609,9 +609,10 @@ drawer.addEventListener("cancel", event => {
 });
 document.querySelector("#add-tab").addEventListener("click", () => createSession());
 document.querySelector("#new-session").addEventListener("click", () => closeDrawer(() => createSession()));
-reconnect.addEventListener("click", () => connect(active));
+reconnect.addEventListener("click", () => connect(active, { resume: true }));
 document.querySelector("#restart").addEventListener("click", () => {
-  if (window.confirm(`Restart ${active.name}? This ends its current shell.`)) connect(active, true);
+  if (active.status.state === "ended") connect(active);
+  else if (window.confirm(`Restart ${active.name}? This ends its current shell.`)) connect(active, { restart: true });
 });
 extraKeys.addEventListener("pointerdown", event => event.preventDefault());
 extraKeys.addEventListener("click", event => {

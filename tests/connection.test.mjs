@@ -14,25 +14,31 @@ test("reconnect reuses the shell ID without requesting a restart", () => {
 
   try {
     const output = [];
-    let resets = 0;
+    const statuses = [];
     const session = {
       key: "shell",
-      terminal: { reset: () => resets++, write: text => output.push(text) },
+      terminal: { write: text => output.push(text) },
     };
-    const options = { status() {}, opened() {} };
+    const options = { status: text => statuses.push(text), opened() {} };
     const origin = "https://example.test:3388";
     connectShell(session, origin, options);
     const initial = session.socket;
     initial.dispatchEvent(new Event("close"));
     assert.match(output[0], /Reconnect to resume/);
 
-    connectShell(session, origin, options);
-    assert.equal(session.socket.url.href, "wss://example.test:3388/ws?id=shell");
+    connectShell(session, origin, { ...options, resume: true });
+    assert.equal(session.socket.url.href, "wss://example.test:3388/ws?id=shell&resume=1");
     initial.dispatchEvent(new MessageEvent("message", { data: "outdated" }));
     assert.equal(output.length, 1);
-    assert.equal(resets, 0);
     session.socket.dispatchEvent(new Event("open"));
-    assert.equal(resets, 1);
+    assert.equal(output.length, 1);
+    session.socket.dispatchEvent(new MessageEvent("message", { data: "replay" }));
+    session.socket.dispatchEvent(new MessageEvent("message", { data: "live" }));
+    assert.deepEqual(output.slice(1), ["\x1bc", "replay", "live"]);
+
+    session.socket.dispatchEvent(Object.assign(new Event("close"), { code: 4000 }));
+    assert.equal(statuses.at(-1), "Shell ended");
+    assert.match(output.at(-1), /no longer running/);
 
     connectShell(session, origin, { ...options, restart: true });
     assert.equal(session.socket.url.searchParams.get("restart"), "1");
